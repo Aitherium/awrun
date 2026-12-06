@@ -1823,9 +1823,75 @@ def build_parser() -> argparse.ArgumentParser:
         help="the collected report of a swarm run: verdicts, answers, tokens/s")
     sw_result.add_argument("id")
 
+    # PLE row tables: extract / verify / serve. None of these touch the run store.
+    ple_x = sub.add_parser(
+        "ple-extract", help="stream a PLE tensor out of a GGUF into a row-aligned .ple file")
+    ple_x.add_argument("gguf")
+    ple_x.add_argument("out")
+    ple_x.add_argument("--rows", help="window A:B of global rows (default: the whole table)")
+    ple_x.add_argument("--dtype", default="native",
+                       help="native (byte-identical rows, default) | f16 | q4_0 | f32 (derived; needs numpy)")
+    ple_x.add_argument("--chunk-mib", type=int, default=32, dest="chunk_mib")
+    ple_v = sub.add_parser(
+        "ple-verify", help="prove a .ple's rows equal the GGUF tensor rows, byte for byte")
+    ple_v.add_argument("gguf")
+    ple_v.add_argument("ple")
+    ple_v.add_argument("--sample", type=int, default=100000, help="random rows re-read independently")
+    ple_v.add_argument("--seed", type=int, default=1234)
+    ple_v.add_argument("--no-full", action="store_true", help="sampled rows only (skip the full pass)")
+    ple_v.add_argument("--chunk-mib", type=int, default=32, dest="chunk_mib")
+    ple_s = sub.add_parser(
+        "ple-serve", help="serve /ple/<sha>/<row>, /batch, /manifest locally (same API as the edge Worker)")
+    ple_s.add_argument("--ple", action="append", default=[], help=".ple file or directory; repeatable")
+    ple_s.add_argument("--gguf", help="serve native rows straight out of this GGUF (no copy)")
+    ple_s.add_argument("--sha", help="with --gguf: the body sha256 (ple-extract prints it)")
+    ple_s.add_argument("--compute-sha", action="store_true", dest="compute_sha",
+                       help="with --gguf and no --sha: stream the tensor once to compute it")
+    ple_s.add_argument("--listen", default="127.0.0.1:8381")
+    ple_s.add_argument("--max-batch", type=int, default=4096, dest="max_batch")
+
     sub.add_parser("self-test", help="run the built-in self-test")
 
     return parser
+
+
+def cmd_ple_extract(args: argparse.Namespace, store=None) -> int:
+    from awrun import ple_extract, ple_format
+    try:
+        ple_extract.extract(args.gguf, args.out, rows=args.rows, dtype=args.dtype,
+                            chunk=args.chunk_mib << 20)
+    except (OSError, ple_format.PleFormatError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_ple_verify(args: argparse.Namespace, store=None) -> int:
+    from awrun import ple_extract, ple_format
+    try:
+        res = ple_extract.verify(args.gguf, args.ple, sample=args.sample, seed=args.seed,
+                                 full=not args.no_full, chunk=args.chunk_mib << 20)
+    except (OSError, ple_format.PleFormatError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0 if res["ok"] else 1
+
+
+def cmd_ple_serve(args: argparse.Namespace, store=None) -> int:
+    from awrun import ple_format, ple_serve
+    try:
+        sources = ple_serve.load_sources(args.ple)
+        if args.gguf:
+            s = ple_serve.source_from_gguf(args.gguf, args.sha, args.compute_sha)
+            sources[s.sha] = s
+        if not sources:
+            print("ERROR: nothing to serve: pass --ple FILE|DIR and/or --gguf FILE --sha HEX",
+                  file=sys.stderr)
+            return 2
+        return ple_serve.serve_forever(sources, args.listen, args.max_batch)
+    except (OSError, ValueError, ple_format.PleFormatError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
 
 def cmd_groups(args: argparse.Namespace, store: "RunStore") -> int:
@@ -2168,6 +2234,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command is None:
         parser.print_help()
         return 2
+
+    # PLE tooling is stateless: it must work on a box that has no run store.
+    ple_handlers = {"ple-extract": cmd_ple_extract, "ple-verify": cmd_ple_verify,
+                    "ple-serve": cmd_ple_serve}
+    if args.command in ple_handlers:
+        return ple_handlers[args.command](args)
 
     store = get_store()
     handlers = {
