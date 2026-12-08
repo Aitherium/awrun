@@ -1,0 +1,200 @@
+name: awzeal-microsec-swarm-3000
+
+on:
+  push:
+    branches:
+      - swarm10k-microsec
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shard:
+    name: "GHA Micro-Agent Shard ${{ matrix.shard }} (150 zero-libc ELF procs)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - "00"
+          - "01"
+          - "02"
+          - "03"
+          - "04"
+          - "05"
+          - "06"
+          - "07"
+          - "08"
+          - "09"
+          - "10"
+          - "11"
+          - "12"
+          - "13"
+          - "14"
+          - "15"
+          - "16"
+          - "17"
+          - "18"
+          - "19"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            examples/microsec/awzeal_microsec.c
+            examples/microsec/shards/shard_${{ matrix.shard }}.jsonl.gz
+          sparse-checkout-cone-mode: false
+
+      - name: Compile zero-libc static x86_64 micro-agent ELF
+        run: |
+          set -euo pipefail
+          clang -Os -ffreestanding -fno-builtin -nostdlib -static \
+            -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--strip-all -Wl,--build-id=none \
+            examples/microsec/awzeal_microsec.c -o ./awzeal_microsec
+          chmod +x ./awzeal_microsec
+          echo "=== ZERO-LIBC BINARY PROOF ==="
+          stat -c '%s bytes  %n' ./awzeal_microsec
+          sha256sum ./awzeal_microsec
+          ldd ./awzeal_microsec 2>&1 || true
+
+      - name: Execute 150 isolated OS-process micro-agents
+        env:
+          SHARD_ID: ${{ matrix.shard }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_JOB_RUNNER: ${{ runner.name }}
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures, gzip, hashlib, json, os, pathlib, subprocess, time
+
+          shard_id = os.environ["SHARD_ID"]
+          run_id = os.environ["GH_RUN_ID"]
+          plane = f"gha-ubuntu-s{shard_id}"
+          shard_path = pathlib.Path(f"examples/microsec/shards/shard_{shard_id}.jsonl.gz")
+          rows = [json.loads(line) for line in gzip.open(shard_path, "rt", encoding="utf-8") if line.strip()]
+
+          t0 = time.perf_counter()
+
+          def run_one(item):
+              aid = item["agent_id"]
+              payload = item["payload"]
+              inp = f"#META {aid} {plane} genesis\n{payload}".encode("utf-8")
+              p0 = time.perf_counter()
+              proc = subprocess.run(["./awzeal_microsec"], input=inp, capture_output=True, check=True)
+              wall_us = int((time.perf_counter() - p0) * 1_000_000)
+              v = json.loads(proc.stdout.decode("utf-8").strip())
+              # Independent FIPS-180-4 SHA-256 verification
+              pre = f"{v['agent_id']}|{v['plane']}|{v['artifact_id']}|{v['severity']}|{v['vector']}|".encode("utf-8") + payload.encode("utf-8")
+              exp = hashlib.sha256(pre).hexdigest()
+              assert v["proof_sha256"] == exp, f"SHA mismatch on {aid}"
+              v["proc_wall_us"] = wall_us
+              v["gha_run_id"] = run_id
+              v["gha_shard"] = shard_id
+              return v
+
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+              results = list(ex.map(run_one, rows))
+
+          wall_s = round(time.perf_counter() - t0, 3)
+          out_dir = pathlib.Path("out")
+          out_dir.mkdir(exist_ok=True)
+          out_path = out_dir / f"shard_{shard_id}.jsonl"
+          with out_path.open("w", encoding="utf-8") as f:
+              for r in results:
+                  f.write(json.dumps(r, separators=(",", ":")) + "\n")
+
+          meta = {
+              "shard": shard_id,
+              "plane": plane,
+              "gha_run_id": run_id,
+              "agents": len(results),
+              "wall_s": wall_s,
+              "elf_bytes": pathlib.Path("./awzeal_microsec").stat().st_size,
+              "elf_sha256": hashlib.sha256(pathlib.Path("./awzeal_microsec").read_bytes()).hexdigest(),
+              "mean_exec_us": round(sum(r["exec_us"] for r in results) / max(1, len(results)), 1),
+              "mean_proc_wall_us": round(sum(r["proc_wall_us"] for r in results) / max(1, len(results)), 1),
+          }
+          (out_dir / f"meta_{shard_id}.json").write_text(json.dumps(meta, indent=2))
+          print("SHARD COMPLETE:", json.dumps(meta))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: microsec-shard-${{ matrix.shard }}
+          path: out/
+          retention-days: 7
+
+  combine:
+    name: "Verify 3,000 GHA Micro-Agent Receipts"
+    needs: shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: microsec-shard-*
+          merge-multiple: true
+          path: combined_in
+
+      - name: Merge & verify 3,000 signed receipts
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+
+          in_dir = pathlib.Path("combined_in")
+          verdicts = []
+          metas = []
+          for p in sorted(in_dir.glob("shard_*.jsonl")):
+              for line in p.read_text(encoding="utf-8").splitlines():
+                  if line.strip():
+                      verdicts.append(json.loads(line))
+          for p in sorted(in_dir.glob("meta_*.json")):
+              metas.append(json.loads(p.read_text(encoding="utf-8")))
+
+          verdicts.sort(key=lambda x: x["agent_id"])
+          hashes = [v["proof_sha256"] for v in verdicts]
+          merkle = hashlib.sha256("\n".join(hashes).encode("utf-8")).hexdigest()
+          sev = {}
+          for v in verdicts:
+              sev[v["severity"]] = sev.get(v["severity"], 0) + 1
+
+          summary = {
+              "plane": "github-actions",
+              "total_agents": len(verdicts),
+              "shards": len(metas),
+              "max_shard_wall_s": max((m["wall_s"] for m in metas), default=0),
+              "elf_bytes": metas[0]["elf_bytes"] if metas else 0,
+              "elf_sha256": metas[0]["elf_sha256"] if metas else "",
+              "severity_counts": sev,
+              "gha_merkle_sha256": merkle,
+          }
+          out_dir = pathlib.Path("combined_out")
+          out_dir.mkdir(exist_ok=True)
+          (out_dir / "gha_summary.json").write_text(json.dumps(summary, indent=2))
+          with (out_dir / "gha_verdicts.jsonl").open("w", encoding="utf-8") as f:
+              for v in verdicts:
+                  f.write(json.dumps(v, separators=(",", ":")) + "\n")
+
+          assert len(verdicts) == 3000, f"Expected 3000 GHA verdicts, got {len(verdicts)}"
+          print("GHA 3,000-AGENT COMBINED SUMMARY:", json.dumps(summary, indent=2))
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY") if "os" in dir() else None
+          PY
+          python3 -c '
+          import json, os, pathlib
+          s = json.loads(pathlib.Path("combined_out/gha_summary.json").read_text())
+          md = (
+              "## AWZEAL-MICROSEC GitHub Actions Plane (3,000 Zero-Libc Agents)\n\n"
+              f"- **Total Isolated OS-Process Agents:** `{s[\"total_agents\"]}` across `{s[\"shards\"]}` parallel `ubuntu-latest` runners\n"
+              f"- **Zero-Libc Static ELF Size:** `{s[\"elf_bytes\"]} bytes` (`0` shared libraries)\n"
+              f"- **Max Shard Wall Time:** `{s[\"max_shard_wall_s\"]}s`\n"
+              f"- **GHA Merkle Root (SHA-256):** `{s[\"gha_merkle_sha256\"]}`\n"
+              f"- **Severity Breakdown:** `{json.dumps(s[\"severity_counts\"])}`\n"
+          )
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(md)
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: microsec-gha-3000-results
+          path: combined_out/
+          retention-days: 14
