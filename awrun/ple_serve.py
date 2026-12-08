@@ -30,6 +30,7 @@ import os
 import re
 import struct
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, List, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit
@@ -50,6 +51,7 @@ class PleSource:
                  virtual_size: Optional[int] = None):
         self.m = manifest
         self.fd = fd
+        self._lock = threading.Lock()
         self.row0 = row0_offset          # absolute offset of row 0 in `fd`
         self.vheader = virtual_header    # non-empty => GGUF-backed: bytes [0, len) are synthetic
         self.row_bytes = manifest["row_bytes"]
@@ -91,7 +93,7 @@ class PleSource:
         return out
 
     def _pread(self, n: int, off: int) -> bytes:
-        buf = os.pread(self.fd, n, off)
+        buf = fmt.pread(self.fd, n, off, self._lock)
         if len(buf) != n:
             raise OSError(f"short read {len(buf)} of {n} at {off}")
         return buf
@@ -99,7 +101,7 @@ class PleSource:
 
 def source_from_ple(path: str) -> PleSource:
     m = fmt.read_header(path)
-    return PleSource(m, os.open(path, os.O_RDONLY), m["header_len"])
+    return PleSource(m, fmt.open_rdonly(path), m["header_len"])
 
 
 def source_from_gguf(path: str, sha: Optional[str] = None, compute_sha: bool = False,
@@ -117,7 +119,7 @@ def source_from_gguf(path: str, sha: Optional[str] = None, compute_sha: bool = F
     m = fmt.parse_header(header)
     size = len(header) + n_rows * m["row_bytes"]
     m["file_size"] = size
-    return PleSource(m, os.open(path, os.O_RDONLY), start, header, size)
+    return PleSource(m, fmt.open_rdonly(path), start, header, size)
 
 
 def load_sources(ple_paths: Sequence[str]) -> Dict[str, PleSource]:

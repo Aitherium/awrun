@@ -521,3 +521,19 @@ def test_cli_wiring(gguf, tmp_path, capsys):
     assert cli.main(["ple-serve", "--gguf", g]) == 2           # no --sha
     assert cli.main(["ple-serve"]) == 2                        # nothing to serve
     capsys.readouterr()
+
+
+def test_pread_fallback_without_os_pread(gguf, tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "pread", raising=False)
+    g, body, rb = gguf
+    out = str(tmp_path / "win.ple")
+    res = ex.extract(g, out, log=None)
+    assert res["sha"] == hashlib.sha256(body).hexdigest()
+    ver = ex.verify(g, out, sample=16, log=None)
+    assert ver["ok"] is True
+    src = sv.source_from_ple(out)
+    try:
+        assert src.read_row(0) == body[:rb]
+        assert src.read_row(5) == body[5 * rb:6 * rb]
+    finally:
+        os.close(src.fd)

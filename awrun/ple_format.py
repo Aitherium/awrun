@@ -41,7 +41,8 @@ import hashlib
 import json
 import os
 import struct
-from typing import Dict, Iterator, Sequence, Tuple
+import threading
+from typing import Dict, Iterator, Optional, Sequence, Tuple
 
 MAGIC = b"AWPLEROW"
 VERSION = 1
@@ -308,6 +309,34 @@ def read_gguf(path: str, keep: Tuple[str, ...] = ("general.", "qwen4exp.ple.")
 
 # --------------------------------------------------------------------------- io helpers
 
+_PREAD_LOCK = threading.Lock()
+
+
+def open_rdonly(path: str) -> int:
+    """Open ``path`` read-only in binary mode (cross-platform)."""
+    return os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+
+
+def pread(fd: int, n: int, offset: int, lock: Optional[threading.Lock] = None) -> bytes:
+    """Read up to ``n`` bytes at ``offset`` without disturbing other readers.
+
+    Uses ``os.pread`` on POSIX; falls back to a locked ``lseek`` + ``read`` loop
+    on platforms without ``os.pread`` (Windows).
+    """
+    if hasattr(os, "pread"):
+        return os.pread(fd, n, offset)
+    with lock or _PREAD_LOCK:
+        os.lseek(fd, offset, os.SEEK_SET)
+        chunks = []
+        rem = n
+        while rem > 0:
+            chunk = os.read(fd, rem)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            rem -= len(chunk)
+        return b"".join(chunks)
+
 
 def advise_dontneed(fd: int, offset: int, length: int) -> None:
     """Drop page cache for a streamed range so a 14 GB pass never holds RAM."""
@@ -323,7 +352,7 @@ def iter_chunks(fd: int, start: int, length: int, chunk: int) -> Iterator[Tuple[
     done = 0
     while done < length:
         n = min(chunk, length - done)
-        buf = os.pread(fd, n, start + done)
+        buf = pread(fd, n, start + done)
         if len(buf) != n:
             raise PleFormatError(f"short read at {start + done}: {len(buf)} of {n}")
         yield done, buf

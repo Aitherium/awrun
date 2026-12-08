@@ -180,7 +180,7 @@ def extract(gguf: str, out: str, *, rows: Optional[str] = None, dtype: str = "na
     sha = hashlib.sha256()
     t0 = time.time()
     tmp = out + ".part"
-    fd = os.open(gguf, os.O_RDONLY)
+    fd = fmt.open_rdonly(gguf)
     try:
         with open(tmp, "wb") as w:
             w.write(placeholder)
@@ -188,7 +188,7 @@ def extract(gguf: str, out: str, *, rows: Optional[str] = None, dtype: str = "na
             while done < n:
                 k = min(rows_per_chunk, n - done)
                 off = start + (lo + done) * src_rb
-                buf = os.pread(fd, k * src_rb, off)
+                buf = fmt.pread(fd, k * src_rb, off)
                 if len(buf) != k * src_rb:
                     raise fmt.PleFormatError(f"short read at row {lo + done}")
                 fmt.advise_dontneed(fd, off, len(buf))
@@ -246,8 +246,8 @@ def verify(gguf: str, ple: str, *, sample: int = 100_000, seed: int = 1234,
     if hp_g != m["hash"]:
         raise fmt.PleFormatError("hash params in header differ from GGUF metadata")
     rows_per_chunk = max(1, chunk // max(src_rb, dst_rb))
-    gfd = os.open(gguf, os.O_RDONLY)
-    pfd = os.open(ple, os.O_RDONLY)
+    gfd = fmt.open_rdonly(gguf)
+    pfd = fmt.open_rdonly(ple)
     t0 = time.time()
     sha = hashlib.sha256()
     mismatches = 0
@@ -258,10 +258,10 @@ def verify(gguf: str, ple: str, *, sample: int = 100_000, seed: int = 1234,
             while done < n:
                 k = min(rows_per_chunk, n - done)
                 g_off = start + (lo + done) * src_rb
-                gbuf = os.pread(gfd, k * src_rb, g_off)
+                gbuf = fmt.pread(gfd, k * src_rb, g_off)
                 fmt.advise_dontneed(gfd, g_off, len(gbuf))
                 p_off = m["header_len"] + done * dst_rb
-                pbuf = os.pread(pfd, k * dst_rb, p_off)
+                pbuf = fmt.pread(pfd, k * dst_rb, p_off)
                 fmt.advise_dontneed(pfd, p_off, len(pbuf))
                 want = convert(t.ggml_type, dst_type, gbuf, row_elems)
                 sha.update(pbuf)
@@ -279,8 +279,8 @@ def verify(gguf: str, ple: str, *, sample: int = 100_000, seed: int = 1234,
         if n:
             picks[:3] = [0, n // 2, n - 1][:len(picks)]
         for r in picks:
-            gb = os.pread(gfd, src_rb, start + (lo + r) * src_rb)
-            pb = os.pread(pfd, dst_rb, fmt.row_offset(m, r))
+            gb = fmt.pread(gfd, src_rb, start + (lo + r) * src_rb)
+            pb = fmt.pread(pfd, dst_rb, fmt.row_offset(m, r))
             if convert(t.ggml_type, dst_type, gb, row_elems) != pb:
                 sample_bad += 1
     finally:
@@ -324,7 +324,7 @@ def sample_gguf_region_sha(gguf: str, chunk: int = DEFAULT_CHUNK, tensor: str = 
                            log=print) -> dict:
     """sha256 of the raw GGUF tensor bytes (the number a native .ple body must equal)."""
     _, t, start, _, _ = locate(gguf, tensor)
-    fd = os.open(gguf, os.O_RDONLY)
+    fd = fmt.open_rdonly(gguf)
     sha = hashlib.sha256()
     t0 = time.time()
     try:
