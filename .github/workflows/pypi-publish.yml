@@ -16,7 +16,7 @@ jobs:
       - name: Install package + test tools
         run: |
           pip install build
-          pip install -e .
+          pip install -e ".[dev]"
           pip install pytest pytest-asyncio pytest-timeout
       - name: Run the test suite before publishing
         run: |

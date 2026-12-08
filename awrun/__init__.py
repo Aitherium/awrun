@@ -24,4 +24,4 @@ __all__ = [
     "runs_dir",
 ]
 
-__version__ = "0.2.10"
+__version__ = "1.0.0"
