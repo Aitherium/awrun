@@ -177,21 +177,20 @@ jobs:
 
           assert len(verdicts) == 3000, f"Expected 3000 GHA verdicts, got {len(verdicts)}"
           print("GHA 3,000-AGENT COMBINED SUMMARY:", json.dumps(summary, indent=2))
-          step_summary = os.environ.get("GITHUB_STEP_SUMMARY") if "os" in dir() else None
           PY
-          python3 -c '
+          python3 - <<'PY2'
           import json, os, pathlib
           s = json.loads(pathlib.Path("combined_out/gha_summary.json").read_text())
           md = (
               "## AWZEAL-MICROSEC GitHub Actions Plane (3,000 Zero-Libc Agents)\n\n"
-              f"- **Total Isolated OS-Process Agents:** `{s[\"total_agents\"]}` across `{s[\"shards\"]}` parallel `ubuntu-latest` runners\n"
-              f"- **Zero-Libc Static ELF Size:** `{s[\"elf_bytes\"]} bytes` (`0` shared libraries)\n"
-              f"- **Max Shard Wall Time:** `{s[\"max_shard_wall_s\"]}s`\n"
-              f"- **GHA Merkle Root (SHA-256):** `{s[\"gha_merkle_sha256\"]}`\n"
-              f"- **Severity Breakdown:** `{json.dumps(s[\"severity_counts\"])}`\n"
+              f"- **Total Isolated OS-Process Agents:** `{s['total_agents']}` across `{s['shards']}` parallel `ubuntu-latest` runners\n"
+              f"- **Zero-Libc Static ELF Size:** `{s['elf_bytes']} bytes` (`0` shared libraries)\n"
+              f"- **Max Shard Wall Time:** `{s['max_shard_wall_s']}s`\n"
+              f"- **GHA Merkle Root (SHA-256):** `{s['gha_merkle_sha256']}`\n"
+              f"- **Severity Breakdown:** `{json.dumps(s['severity_counts'])}`\n"
           )
           open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(md)
-          '
+          PY2
 
       - uses: actions/upload-artifact@v4
         with:
