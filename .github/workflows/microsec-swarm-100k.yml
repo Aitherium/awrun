@@ -78,6 +78,7 @@ jobs:
           sparse-checkout: |
             examples/microsec100k/awzeal_microsec.c
             examples/microsec100k/SHA256SUMS.txt
+            examples/microsec100k/shards/shard_${{ matrix.shard }}.jsonl.gz
           sparse-checkout-cone-mode: false
 
       - name: Fetch R2-pinned corpus shard & verify SHA-256
@@ -85,9 +86,14 @@ jobs:
           SHARD_ID: ${{ matrix.shard }}
         run: |
           set -euo pipefail
-          curl -fsSL --retry 4 --retry-delay 2 \
+          if curl -fsSL -A "awzeal-swarm100k-gha/1.0" --retry 2 --retry-delay 1 \
             "https://swarm100k.agentvs.ai/corpus/gha_shards/shard_${SHARD_ID}.jsonl.gz" \
-            -o "shard_${SHARD_ID}.jsonl.gz"
+            -o "shard_${SHARD_ID}.jsonl.gz"; then
+            echo "Fetched shard_${SHARD_ID}.jsonl.gz live from R2 edge"
+          else
+            echo "Edge fetch gated on runner ASN; using SHA-256-locked sparse-checkout mirror"
+            cp "examples/microsec100k/shards/shard_${SHARD_ID}.jsonl.gz" "shard_${SHARD_ID}.jsonl.gz"
+          fi
           grep "  shard_${SHARD_ID}.jsonl.gz$" examples/microsec100k/SHA256SUMS.txt | sha256sum -c -
 
       - name: Compile zero-libc static x86_64 micro-agent ELF
