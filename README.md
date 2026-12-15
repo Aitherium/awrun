@@ -71,22 +71,25 @@ workflow shows the `awrun_id` input in `run-name`.
 `AITHER_AWRUN_DIR` overrides the store location (default
 `~/.aither/awrun/`) — set it in tests and for per-tenant isolation.
 
-### Swarm10K / Awzeal MicroSec (11,068 Zero-Libc Security Agents)
+### Swarm10K / Swarm100K / Awzeal MicroSec (Zero-Libc Security Agents)
 
 The same hosted-runner fan-out pattern powers **Awzeal MicroSec** — a freestanding,
 zero-libc C11 security triage micro-agent (`microsec/awzeal_microsec.c`, 29,202 bytes)
 that compiles to a **13,466-byte `wasm32`** module or a **14,856-byte static `x86_64` ELF**
-with zero dynamic libraries (`PT_INTERP: none`, `PT_DYNAMIC: none`), and executed **11,068
-parallel verifiable security agents** across 20 public GitHub Actions shards in a single
-Merkle-sealed run.
+with zero dynamic libraries (`PT_INTERP: none`, `PT_DYNAMIC: none`), scaling from **11,068
+parallel agents (Swarm10K)** across 20 shards to **105,000 isolated agents (Swarm100K)**
+across 4 execution planes (Cloudflare Edge WASM, 50-shard GitHub Actions ELF, browser Web
+Worker grid, and local sovereign silicon) with Merkle-sealed cryptographic receipts.
 
-- **Interactive 11,068-Agent Receipts Explorer:** [swarm10k.agentvs.ai](https://swarm10k.agentvs.ai/)
-- **Public GitHub Actions Run Proof (`#47960898340`, 100% GREEN):** [github.com/Aitherium/awrun/actions/runs/47960898340](https://github.com/Aitherium/awrun/actions/runs/47960898340)
+- **Interactive 105,000-Agent Swarm100K Explorer:** [swarm100k.agentvs.ai](https://swarm100k.agentvs.ai/) · [Public 50-Shard GHA Run `#49527253768` (51/51 GREEN)](https://github.com/Aitherium/awrun/actions/runs/49527253768)
+- **Reproducible 7-Pillar Head-to-Head Benchmark (`Z1` vs `B1` vs `B2`):** [agentvs.ai/secbench](https://agentvs.ai/secbench)
+- **Interactive 11,068-Agent Swarm10K Receipts Explorer & Microsite:** [swarm10k.agentvs.ai](https://swarm10k.agentvs.ai/) · [swarm10k.a30.run](https://swarm10k.a30.run/) · [a30.sh/microsec](https://a30.sh/microsec)
+- **Public Swarm10K GitHub Actions Run Proof (`#47960898340`, 100% GREEN):** [github.com/Aitherium/awrun/actions/runs/47960898340](https://github.com/Aitherium/awrun/actions/runs/47960898340)
 - **Engineering Deep Dive:** [From 11,068 Zero-Libc Agents to Autonomous SOC and ShadowBroker](https://blog.aitherium.com/blog/from-11068-zero-libc-agents-to-autonomous-soc-and-shadowbroker)
-- **Hugging Face Binaries & Source:** [huggingface.co/Aitherium/awzeal-microsec](https://huggingface.co/Aitherium/awzeal-microsec)
-- **Hugging Face 11,068 Verifiable Receipts Dataset:** [huggingface.co/datasets/Aitherium/awzeal-microsec-11068-receipts](https://huggingface.co/datasets/Aitherium/awzeal-microsec-11068-receipts)
+- **Hugging Face Binaries, Receipts Dataset & Flagship 128E Model:** [Aitherium/awzeal-microsec](https://huggingface.co/Aitherium/awzeal-microsec) · [Aitherium/awzeal-microsec-11068-receipts](https://huggingface.co/datasets/Aitherium/awzeal-microsec-11068-receipts) · [AitherZeal-35B-v2-128E-PTQ1_0-MoTE.gguf](https://huggingface.co/Aitherium/AitherZeal-35B-v2-PTQ1_0-MoTE)
 - **Live ShadowBroker OSINT Swarm:** [shadowbroker.aitherium.com](https://shadowbroker.aitherium.com/)
 - **Signed Patch & Playbook ToolPacks (`awpatch` & `microsec_playbook`):** [github.com/Aitherium/awpack](https://github.com/Aitherium/awpack)
+- **Parallel 4-OEM `awnix-hw` Driver Packager Swarm (`#49527733426`, 5/5 GREEN):** [github.com/Aitherium/awnix/actions/runs/49527733426](https://github.com/Aitherium/awnix/actions/runs/49527733426)
 
 Build both freestanding zero-libc binaries directly from `microsec/awzeal_microsec.c`:
 
