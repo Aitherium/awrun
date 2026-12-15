@@ -92,14 +92,14 @@ Build both freestanding zero-libc binaries directly from `microsec/awzeal_micros
 
 ```bash
 # Static zero-libc x86_64 ELF (14,856 B — zero PT_INTERP / PT_DYNAMIC)
-clang -Os -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
-  -fno-ident -ffreestanding -nostdlib -static -Wl,--build-id=none -Wl,--gc-sections \
-  -Wl,-s -o awzeal_microsec microsec/awzeal_microsec.c
+clang -Os -ffreestanding -fno-builtin -nostdlib -static -ffunction-sections -fdata-sections \
+  -Wl,--gc-sections -Wl,--strip-all -Wl,--build-id=none \
+  microsec/awzeal_microsec.c -o awzeal_microsec
 
 # Freestanding wasm32 module (13,466 B)
-clang --target=wasm32 -Os -ffreestanding -nostdlib -Wl,--no-entry \
-  -Wl,--export-dynamic -Wl,--gc-sections -Wl,--strip-all \
-  -o awzeal_microsec.wasm microsec/awzeal_microsec.c
+clang --target=wasm32 -Os -ffreestanding -fno-builtin -nostdlib -Wl,--no-entry \
+  -Wl,--gc-sections -Wl,--strip-all \
+  microsec/awzeal_microsec.c -o awzeal_microsec.wasm
 ```
 
 ## Deploying agents: `deploy`, `ps`, `rm`
