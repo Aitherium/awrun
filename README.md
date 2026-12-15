@@ -71,6 +71,37 @@ workflow shows the `awrun_id` input in `run-name`.
 `AITHER_AWRUN_DIR` overrides the store location (default
 `~/.aither/awrun/`) — set it in tests and for per-tenant isolation.
 
+### Swarm10K / Awzeal MicroSec (11,068 Zero-Libc Security Agents)
+
+The same hosted-runner fan-out pattern powers **Awzeal MicroSec** — a freestanding,
+zero-libc C11 security triage micro-agent (`microsec/awzeal_microsec.c`, 29,202 bytes)
+that compiles to a **13,466-byte `wasm32`** module or a **14,856-byte static `x86_64` ELF**
+with zero dynamic libraries (`PT_INTERP: none`, `PT_DYNAMIC: none`), and executed **11,068
+parallel verifiable security agents** across 20 public GitHub Actions shards in a single
+Merkle-sealed run.
+
+- **Interactive 11,068-Agent Receipts Explorer:** [swarm10k.agentvs.ai](https://swarm10k.agentvs.ai/)
+- **Public GitHub Actions Run Proof (`#47960898340`, 100% GREEN):** [github.com/Aitherium/awrun/actions/runs/47960898340](https://github.com/Aitherium/awrun/actions/runs/47960898340)
+- **Engineering Deep Dive:** [From 11,068 Zero-Libc Agents to Autonomous SOC and ShadowBroker](https://blog.aitherium.com/blog/from-11068-zero-libc-agents-to-autonomous-soc-and-shadowbroker)
+- **Hugging Face Binaries & Source:** [huggingface.co/Aitherium/awzeal-microsec](https://huggingface.co/Aitherium/awzeal-microsec)
+- **Hugging Face 11,068 Verifiable Receipts Dataset:** [huggingface.co/datasets/Aitherium/awzeal-microsec-11068-receipts](https://huggingface.co/datasets/Aitherium/awzeal-microsec-11068-receipts)
+- **Live ShadowBroker OSINT Swarm:** [shadowbroker.aitherium.com](https://shadowbroker.aitherium.com/)
+- **Signed Patch & Playbook ToolPacks (`awpatch` & `microsec_playbook`):** [github.com/Aitherium/awpack](https://github.com/Aitherium/awpack)
+
+Build both freestanding zero-libc binaries directly from `microsec/awzeal_microsec.c`:
+
+```bash
+# Static zero-libc x86_64 ELF (14,856 B — zero PT_INTERP / PT_DYNAMIC)
+clang -Os -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
+  -fno-ident -ffreestanding -nostdlib -static -Wl,--build-id=none -Wl,--gc-sections \
+  -Wl,-s -o awzeal_microsec microsec/awzeal_microsec.c
+
+# Freestanding wasm32 module (13,466 B)
+clang --target=wasm32 -Os -ffreestanding -nostdlib -Wl,--no-entry \
+  -Wl,--export-dynamic -Wl,--gc-sections -Wl,--strip-all \
+  -o awzeal_microsec.wasm microsec/awzeal_microsec.c
+```
+
 ## Deploying agents: `deploy`, `ps`, `rm`
 
 A run ends; a deployment is a standing agent that keeps existing until someone
