@@ -10,11 +10,6 @@ A shared runner pool serves whoever asked first, so an urgent one-line fix waits
 pip install awrun
 ```
 
-## In Claude Code
-
-- command: `awrun queue` (awsh)
-- command: `awrun submit` (awsh)
-
 ## Use it in 30 seconds
 
 Queue two runs at different priorities and watch the urgent one overtake.
