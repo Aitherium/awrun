@@ -215,6 +215,16 @@ def _real_run_flow(item: RunItem) -> tuple[int, str]:
     env = dict(os.environ)
     for key, value in (item.lineage or {}).items():
         env[f"AWRUN_LINEAGE_{key.upper()}"] = value
+    # Forward explicit spec.env for declarative flow entries (e.g. awflow.cloud_core:main)
+    spec_env = item.spec.get("env")
+    if isinstance(spec_env, dict):
+        for ek, ev in spec_env.items():
+            eks = str(ek).strip()
+            if eks.startswith(("AWFLOW_", "AITHER_CLOUD_CORE_")) or eks in {
+                "ACTION", "AWS_REGION", "INSTANCE_TYPE", "DISK_GB",
+                "BUILD_SHOP", "INCLUDE_IDP", "HOSTNAMES",
+            }:
+                env[eks] = str(ev)
     env["AWRUN_RUN_ID"] = item.id
     journal = Path(_flow_journal_dir(item)) / item.id / "journal.jsonl"
     # Replay trusts the journal: whatever it says happened is handed back as this
