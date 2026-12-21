@@ -30,11 +30,13 @@ Owner approval:
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, Union
+from urllib.parse import urlparse
 
 from . import approval, placement_budget
 from .store import (
@@ -58,12 +60,14 @@ KIND_COMPRESS = "forge.compress"
 KIND_LORA = "forge.lora"
 KIND_AUDIO_GRAFT = "forge.audio_graft"
 KIND_DEPLOY = "forge.deploy"
+KIND_CARTRIDGE = "forge.cartridge"
 
 FORGE_KINDS: Tuple[str, ...] = (
     KIND_COMPRESS,
     KIND_LORA,
     KIND_AUDIO_GRAFT,
     KIND_DEPLOY,
+    KIND_CARTRIDGE,
 )
 FORGE_GPU_KINDS = frozenset(FORGE_KINDS)
 
@@ -73,6 +77,7 @@ _APPROVAL_KIND_MAP: Dict[str, str] = {
     KIND_LORA: "forge-lora",
     KIND_AUDIO_GRAFT: "forge-audio-graft",
     KIND_DEPLOY: "forge-deploy",
+    KIND_CARTRIDGE: "forge-cartridge",
 }
 
 LICENSE_LANES: Tuple[str, ...] = ("sovereign_local", "hosted_maas")
@@ -80,6 +85,13 @@ COMPUTE_LANES: Tuple[str, ...] = ("auto", "local", "aws_burst")
 COMPRESS_PROFILES: Tuple[str, ...] = ("ptq1_0", "mixed_v3_hadamard", "both", "none")
 LORA_SOURCES: Tuple[str, ...] = ("none", "jsonl", "cartridge_awm")
 COMET_TARGETS: Tuple[str, ...] = ("quadlet", "local", "cloud-gpu")
+SPINE_VERSIONS: Tuple[str, ...] = ("14b", "8b")
+DEFAULT_CARTRIDGE_INSTANCE_TYPE = "g6e.xlarge"
+
+_CARTRIDGE_SPINE_REPOS: Dict[str, str] = {
+    "14b": "mistralai/Ministral-3-14B-Instruct-2512-BF16",
+    "8b": "mistralai/Ministral-3-8B-Instruct-2512-BF16",
+}
 
 #: Default loopback port pool for forged awzeal-d deployments (never collides
 #: with awzeal-v2-5070.service on :10000).
@@ -94,6 +106,9 @@ _REPO_ID_RE = re.compile(
 )
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _DECISION_CARD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,80}$")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$")
+_S3_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+_S3_URI_RE = re.compile(r"^s3://([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])/(.+)$")
 
 
 class ForgeSpecError(RunError):
@@ -215,6 +230,86 @@ def _validate_optional_decision_card(card_id: Optional[str]) -> Optional[str]:
     if not _DECISION_CARD_RE.fullmatch(cid):
         raise ForgeSpecError(f"invalid decision_card_id {card_id!r}")
     return cid
+
+
+def _validate_cartridge_token(value: Any, field_name: str) -> str:
+    text = _reject_control(value, field_name).strip() if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        raise ForgeSpecError(f"{field_name} must be a string, got {type(value).__name__}")
+    if not text or ".." in text or "/" in text or "\\" in text or not _SAFE_ID_RE.fullmatch(text):
+        raise ForgeSpecError(
+            f"invalid {field_name} {value!r}: must match ^[A-Za-z0-9][A-Za-z0-9_.-]{{0,95}}$ "
+            "with no '..' or slashes"
+        )
+    return text
+
+
+def _validate_expert_name(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ForgeSpecError(f"expert_name must be a string, got {type(value).__name__}")
+    raw = _reject_control(value, "expert_name")
+    text = raw.strip()
+    if (
+        not text
+        or len(text) > 128
+        or ".." in text
+        or "/" in text
+        or "\\" in text
+        or "," in text
+        or ":" in text
+    ):
+        raise ForgeSpecError(
+            f"invalid expert_name {value!r}: must be 1..128 chars without "
+            "'..', slashes, ',', or ':'"
+        )
+    return text
+
+
+def _validate_s3_uri(value: Any, field_name: str = "dataset_s3_uri") -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ForgeSpecError(f"{field_name} must be a string, got {type(value).__name__}")
+    raw = _reject_control(value, field_name)
+    text = raw.strip()
+    if not text:
+        return ""
+    m = _S3_URI_RE.fullmatch(text)
+    if not m:
+        raise ForgeSpecError(f"invalid {field_name} {value!r}: expected s3://<bucket>/<key>")
+    bucket, key = m.group(1), m.group(2)
+    if ".." in bucket:
+        raise ForgeSpecError(f"invalid {field_name} {value!r}: invalid bucket")
+    if not key.strip("/") or "\\" in key or ".." in key.split("/"):
+        raise ForgeSpecError(
+            f"invalid {field_name} {value!r}: path traversal or empty key not allowed"
+        )
+    return text
+
+
+def _validate_s3_bucket(value: Any) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ForgeSpecError(f"s3_bucket must be a string, got {type(value).__name__}")
+    raw = _reject_control(value, "s3_bucket")
+    text = raw.strip()
+    if not text:
+        return ""
+    if ".." in text or not _S3_BUCKET_RE.fullmatch(text):
+        raise ForgeSpecError(f"invalid s3_bucket {value!r}")
+    return text
+
+
+def _derive_cartridge_slug(tenant_id: str, expert_name: str, cartridge_id: str) -> str:
+    raw = f"{tenant_id}-{expert_name}".lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")
+    slug = re.sub(r"-{2,}", "-", slug)[:48].rstrip("-")
+    if not slug or not _SLUG_RE.fullmatch(slug):
+        fallback = re.sub(r"[^a-z0-9]+", "-", cartridge_id.lower()).strip("-")
+        fallback = re.sub(r"-{2,}", "-", fallback)[:48].rstrip("-")
+        slug = fallback or "cartridge"
+    return validate_slug(slug)
 
 
 # ── placement budget & approval models ──────────────────────────────────────
@@ -462,12 +557,112 @@ class ForgeDeploySpec:
         return asdict(self)
 
 
+@dataclass
+class ForgeCartridgeSpec:
+    tenant_id: str
+    cartridge_id: str
+    expert_name: str
+    spine_version: str = "14b"
+    dataset_s3_uri: str = ""
+    eval_s3_uri: str = ""
+    lora_dataset_path: str = ""
+    repo_url: str = ""
+    zero_retention: bool = True
+    s3_bucket: str = ""
+    s3_prefix: str = ""
+    skip_compression: bool = False
+    existing_ptq2_prefix: str = ""
+    s3_kms_key_id: str = ""
+    slug: str = ""
+    repo_id: str = ""
+    rank: int = 16
+    alpha: float = 32.0
+    steps: int = 100
+    lr: float = 5e-5
+    max_seq_len: int = 768
+    lora_dtype: str = "f16"
+    target_lane: str = "hosted_maas"
+    compute_lane: str = "aws_burst"
+    instance_type: str = DEFAULT_CARTRIDGE_INSTANCE_TYPE
+    estimated_cost_usd: float = 0.0
+    vram_mb: int = 12288
+    disk_gb: float = 30.0
+    ram_mb: int = 16384
+    gpu_class: str = "training"
+    host_pref: str = "auto"
+    ttl_s: int = 7200
+    approval_id: Optional[str] = None
+    decision_card_id: Optional[str] = None
+    license_id: str = "apache-2.0"
+    license_flags: Dict[str, Any] = field(default_factory=dict)
+
+    kind: str = field(default=KIND_CARTRIDGE, init=False)
+
+    def __post_init__(self) -> None:
+        if not self.s3_prefix and self.tenant_id and self.cartridge_id:
+            self.s3_prefix = self.s3_output_prefix()
+        if not self.repo_id:
+            self.repo_id = _CARTRIDGE_SPINE_REPOS.get(
+                str(self.spine_version or "14b"), _CARTRIDGE_SPINE_REPOS["14b"]
+            )
+        if not self.slug and self.tenant_id and self.cartridge_id:
+            self.slug = _derive_cartridge_slug(
+                self.tenant_id, self.expert_name or self.cartridge_id, self.cartridge_id
+            )
+
+    def s3_output_prefix(self) -> str:
+        return f"tenants/{self.tenant_id}/cartridges/{self.cartridge_id}/"
+
+    def to_batch_entry(self) -> Dict[str, Any]:
+        return {
+            "tenant_id": self.tenant_id,
+            "cartridge_id": self.cartridge_id,
+            "expert_name": self.expert_name,
+            "spine_version": self.spine_version,
+            "slug": self.slug,
+            "repo_id": self.repo_id,
+            "profile": "tenant-cartridge",
+            "dataset_s3_uri": self.dataset_s3_uri,
+            "eval_s3_uri": self.eval_s3_uri,
+            "lora_dataset_path": self.lora_dataset_path,
+            "repo_url": self.repo_url,
+            "zero_retention": bool(self.zero_retention),
+            "s3_bucket": self.s3_bucket,
+            "s3_prefix": self.s3_output_prefix(),
+            "skip_compression": bool(self.skip_compression),
+            "existing_ptq2_prefix": self.existing_ptq2_prefix,
+            "s3_kms_key_id": self.s3_kms_key_id,
+            "rank": int(self.rank),
+            "alpha": float(self.alpha),
+            "steps": int(self.steps),
+            "lr": float(self.lr),
+            "max_seq_len": int(self.max_seq_len),
+            "lora_dtype": self.lora_dtype,
+            "target_lane": self.target_lane,
+            "compute_lane": self.compute_lane,
+            "instance_type": self.instance_type,
+            "artifact_filename": "adapter.gguf",
+            "lora_name": "adapter.gguf",
+        }
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
 ForgeJobSpec = Union[
     ForgeCompressSpec,
     ForgeLoraSpec,
     ForgeAudioGraftSpec,
     ForgeDeploySpec,
+    ForgeCartridgeSpec,
 ]
+_FORGE_SPEC_TYPES = (
+    ForgeCompressSpec,
+    ForgeLoraSpec,
+    ForgeAudioGraftSpec,
+    ForgeDeploySpec,
+    ForgeCartridgeSpec,
+)
 
 
 def _validate_license_flags(raw: Any) -> Dict[str, Any]:
@@ -616,6 +811,230 @@ def validate_forge_spec(kind: str, raw: Dict[str, Any]) -> ForgeJobSpec:
             license_flags=lflags,
         )
 
+    if kind == KIND_CARTRIDGE:
+        tenant_id = _validate_cartridge_token(raw.get("tenant_id"), "tenant_id")
+        cartridge_id = _validate_cartridge_token(raw.get("cartridge_id"), "cartridge_id")
+        expert_name = _validate_expert_name(raw.get("expert_name"))
+        spine_version = _validate_choice(
+            str(raw.get("spine_version") or "14b").lower(),
+            "spine_version",
+            SPINE_VERSIONS,
+        )
+        raw_zr = raw.get("zero_retention", True)
+        if not isinstance(raw_zr, bool):
+            raise ForgeSpecError(f"zero_retention must be a boolean, got {raw_zr!r}")
+        zero_retention = bool(raw_zr)
+        target_lane = _validate_choice(
+            raw.get("target_lane", "hosted_maas"), "target_lane", LICENSE_LANES
+        )
+        if target_lane == "hosted_maas" and not zero_retention:
+            raise ForgeSpecError(
+                "zero_retention=True is required when target_lane='hosted_maas'"
+            )
+        compute_lane = _validate_choice(
+            raw.get("compute_lane", "aws_burst"), "compute_lane", COMPUTE_LANES
+        )
+        dataset_s3_uri = _validate_s3_uri(raw.get("dataset_s3_uri"), "dataset_s3_uri")
+        eval_s3_uri = _validate_s3_uri(raw.get("eval_s3_uri"), "eval_s3_uri")
+        lora_dataset_path = (
+            _validate_path(raw.get("lora_dataset_path"), "lora_dataset_path", required=False) or ""
+        )
+        if lora_dataset_path and (target_lane == "hosted_maas" or compute_lane == "aws_burst"):
+            raise ForgeSpecError(
+                "lora_dataset_path is not permitted for hosted_maas / aws_burst forge.cartridge"
+            )
+        raw_repo_url = raw.get("repo_url") or ""
+        if not isinstance(raw_repo_url, str):
+            raise ForgeSpecError(f"repo_url must be a string, got {type(raw_repo_url).__name__}")
+        repo_url = _reject_control(raw_repo_url, "repo_url").strip()
+        if repo_url:
+            parsed_repo = urlparse(repo_url)
+            repo_scheme = (parsed_repo.scheme or "").lower()
+            repo_host = (parsed_repo.hostname or "").strip().lower().rstrip(".")
+            if (
+                repo_scheme == "file"
+                or repo_scheme not in ("https", "git")
+                or not parsed_repo.netloc
+                or not repo_host
+                or ".." in (parsed_repo.path or "").split("/")
+                or any(ch.isspace() for ch in repo_url)
+            ):
+                raise ForgeSpecError(f"invalid repo_url for forge.cartridge: {repo_url!r}")
+            if (
+                repo_host
+                in (
+                    "localhost",
+                    "localhost.localdomain",
+                    "metadata.google.internal",
+                    "metadata",
+                )
+                or repo_host.endswith((".local", ".internal", ".localhost"))
+            ):
+                raise ForgeSpecError(
+                    f"unsafe internal/metadata repo_url for forge.cartridge: {repo_url!r}"
+                )
+            try:
+                repo_ip = ipaddress.ip_address(repo_host)
+            except ValueError:
+                repo_ip = None
+            if repo_ip is not None and (
+                repo_ip.is_loopback
+                or repo_ip.is_private
+                or repo_ip.is_link_local
+                or repo_ip.is_multicast
+                or repo_ip.is_reserved
+                or repo_ip.is_unspecified
+            ):
+                raise ForgeSpecError(
+                    f"unsafe non-public IP repo_url for forge.cartridge: {repo_url!r}"
+                )
+        if not dataset_s3_uri and not lora_dataset_path and not repo_url:
+            raise ForgeSpecError(
+                "dataset_s3_uri, repo_url, or lora_dataset_path is required for forge.cartridge"
+            )
+        s3_bucket = _validate_s3_bucket(raw.get("s3_bucket"))
+        raw_skip_comp = raw.get("skip_compression", False)
+        if not isinstance(raw_skip_comp, bool):
+            raise ForgeSpecError(f"skip_compression must be a boolean, got {raw_skip_comp!r}")
+        skip_compression = bool(raw_skip_comp)
+        raw_ptq2_pref = raw.get("existing_ptq2_prefix", "")
+        if raw_ptq2_pref is None:
+            existing_ptq2_prefix = ""
+        elif not isinstance(raw_ptq2_pref, str):
+            raise ForgeSpecError(
+                f"existing_ptq2_prefix must be a string, got {type(raw_ptq2_pref).__name__}"
+            )
+        else:
+            existing_ptq2_prefix = _reject_control(raw_ptq2_pref, "existing_ptq2_prefix").strip()
+        if existing_ptq2_prefix and (
+            ".." in existing_ptq2_prefix
+            or "\\" in existing_ptq2_prefix
+            or any(ch.isspace() for ch in existing_ptq2_prefix)
+        ):
+            raise ForgeSpecError(f"invalid existing_ptq2_prefix {raw_ptq2_pref!r}")
+        if skip_compression and not existing_ptq2_prefix:
+            raise ForgeSpecError("skip_compression=True requires existing_ptq2_prefix")
+        raw_kms = raw.get("s3_kms_key_id", "")
+        if raw_kms is None:
+            s3_kms_key_id = ""
+        elif not isinstance(raw_kms, str):
+            raise ForgeSpecError(
+                f"s3_kms_key_id must be a string, got {type(raw_kms).__name__}"
+            )
+        else:
+            s3_kms_key_id = _reject_control(raw_kms, "s3_kms_key_id").strip()
+        if s3_kms_key_id and any(ch.isspace() for ch in s3_kms_key_id):
+            raise ForgeSpecError(f"invalid s3_kms_key_id {raw_kms!r}: whitespace not allowed")
+        expected_prefix = f"tenants/{tenant_id}/cartridges/{cartridge_id}/"
+        raw_prefix_val = raw.get("s3_prefix")
+        if raw_prefix_val is not None and not isinstance(raw_prefix_val, str):
+            raise ForgeSpecError(
+                f"s3_prefix must be a string, got {type(raw_prefix_val).__name__}"
+            )
+        raw_prefix = _reject_control(raw_prefix_val or "", "s3_prefix").strip()
+        if raw_prefix:
+            if ".." in raw_prefix or "\\" in raw_prefix:
+                raise ForgeSpecError(
+                    f"invalid s3_prefix {raw_prefix!r}: path traversal not allowed"
+                )
+            norm_prefix = raw_prefix.lstrip("/")
+            if not norm_prefix.endswith("/"):
+                norm_prefix += "/"
+            if norm_prefix != expected_prefix:
+                raise ForgeSpecError(
+                    f"s3_prefix {raw_prefix!r} must match tenant-isolated prefix "
+                    f"{expected_prefix!r}"
+                )
+            s3_prefix = norm_prefix
+        else:
+            s3_prefix = expected_prefix
+
+        slug = (
+            validate_slug(str(raw["slug"]))
+            if raw.get("slug")
+            else _derive_cartridge_slug(tenant_id, expert_name, cartridge_id)
+        )
+        repo_id = (
+            validate_repo_id(str(raw["repo_id"]))
+            if raw.get("repo_id")
+            else _CARTRIDGE_SPINE_REPOS[spine_version]
+        )
+        rank = _validate_positive_int(raw.get("rank", 16), "rank", minimum=1, maximum=256)
+        raw_alpha = raw.get("alpha", float(2 * rank))
+        alpha = _validate_nonneg_float(raw_alpha, "alpha")
+        if alpha <= 0.0:
+            raise ForgeSpecError("alpha must be > 0")
+        steps = _validate_positive_int(raw.get("steps", 100), "steps", minimum=1, maximum=10000)
+        raw_lr = raw.get("lr", 5e-5)
+        if isinstance(raw_lr, bool) or not isinstance(raw_lr, (int, float)):
+            raise ForgeSpecError(f"lr must be a number, got {raw_lr!r}")
+        lr = float(raw_lr)
+        if not math.isfinite(lr) or lr <= 0.0:
+            raise ForgeSpecError(f"lr must be finite and > 0, got {raw_lr!r}")
+        max_seq_len = _validate_positive_int(
+            raw.get("max_seq_len", 768), "max_seq_len", minimum=64, maximum=32768
+        )
+        lora_dtype = _validate_choice(
+            str(raw.get("lora_dtype", "f16")).lower(), "lora_dtype", ("f16", "f32")
+        )
+        instance_type = _reject_control(
+            str(raw.get("instance_type") or DEFAULT_CARTRIDGE_INSTANCE_TYPE),
+            "instance_type",
+        ).strip()
+        if not instance_type or any(ch.isspace() for ch in instance_type):
+            raise ForgeSpecError(f"invalid instance_type {raw.get('instance_type')!r}")
+        vram_mb = _validate_positive_int(raw.get("vram_mb", 12288), "vram_mb", minimum=256)
+        disk_gb = _validate_nonneg_float(raw.get("disk_gb", 30.0), "disk_gb")
+        if disk_gb <= 0.0:
+            raise ForgeSpecError("disk_gb must be > 0")
+        ram_mb = _validate_positive_int(raw.get("ram_mb", 16384), "ram_mb", minimum=512)
+        gpu_class = _validate_choice(raw.get("gpu_class", "training"), "gpu_class", GPU_CLASSES)
+        host_pref = (
+            _reject_control(str(raw.get("host_pref", "auto")), "host_pref").strip() or "auto"
+        )
+        ttl_s = _validate_positive_int(
+            raw.get("ttl_s", 7200), "ttl_s", minimum=60, maximum=24 * 3600
+        )
+        effective_lic = lic or "apache-2.0"
+        return ForgeCartridgeSpec(
+            tenant_id=tenant_id,
+            cartridge_id=cartridge_id,
+            expert_name=expert_name,
+            spine_version=spine_version,
+            dataset_s3_uri=dataset_s3_uri,
+            eval_s3_uri=eval_s3_uri,
+            lora_dataset_path=lora_dataset_path,
+            repo_url=repo_url,
+            zero_retention=zero_retention,
+            s3_bucket=s3_bucket,
+            s3_prefix=s3_prefix,
+            skip_compression=skip_compression,
+            existing_ptq2_prefix=existing_ptq2_prefix,
+            s3_kms_key_id=s3_kms_key_id,
+            slug=slug,
+            repo_id=repo_id,
+            rank=rank,
+            alpha=alpha,
+            steps=steps,
+            lr=lr,
+            max_seq_len=max_seq_len,
+            lora_dtype=lora_dtype,
+            target_lane=target_lane,
+            compute_lane=compute_lane,
+            instance_type=instance_type,
+            estimated_cost_usd=cost,
+            vram_mb=vram_mb,
+            disk_gb=disk_gb,
+            ram_mb=ram_mb,
+            gpu_class=gpu_class,
+            host_pref=host_pref,
+            ttl_s=ttl_s,
+            approval_id=aid,
+            decision_card_id=cid,
+            license_id=effective_lic,
+            license_flags=lflags,
+        )
+
     # KIND_DEPLOY
     slug = validate_slug(str(raw.get("slug") or ""))
     gguf_path = _validate_path(raw.get("gguf_path"), "gguf_path", required=True)
@@ -703,7 +1122,7 @@ def requires_owner_approval(
     3. Any ``forge.deploy`` requesting a public ``hosted_maas`` ``a30.run``
        tunnel exposure requires owner approval (perimeter opening).
     """
-    typed = spec if isinstance(spec, (ForgeCompressSpec, ForgeLoraSpec, ForgeAudioGraftSpec, ForgeDeploySpec)) else validate_forge_spec(kind, spec)
+    typed = spec if isinstance(spec, _FORGE_SPEC_TYPES) else validate_forge_spec(kind, spec)
     spec_dict = typed.to_dict()
     akind = approval_kind_for(kind)
     action = approval.action_for(akind)
@@ -711,8 +1130,13 @@ def requires_owner_approval(
     reasons = []
     if typed.estimated_cost_usd > 0.0:
         reasons.append(f"estimated compute cost ${typed.estimated_cost_usd:.2f} > $0")
-    if getattr(typed, "compute_lane", "") == "aws_burst":
-        reasons.append("cloud burst compute_lane=aws_burst incurs AWS spend")
+    if getattr(typed, "compute_lane", "") == "aws_burst" or (
+        kind == KIND_CARTRIDGE and getattr(typed, "compute_lane", "") != "local"
+    ):
+        reasons.append(
+            f"cloud burst compute_lane={getattr(typed, 'compute_lane', 'aws_burst')} "
+            "incurs AWS spend"
+        )
     if kind == KIND_DEPLOY and getattr(typed, "expose_tunnel", False) and getattr(typed, "lane", "") == "hosted_maas":
         reasons.append("public https://<slug>.a30.run perimeter tunnel exposure")
 
@@ -753,7 +1177,7 @@ def submit_forge_run(
     validation and lifecycle emission path as ``RunStore.submit`` without
     requiring edits to ``awrun/store.py``.
     """
-    typed = spec if isinstance(spec, (ForgeCompressSpec, ForgeLoraSpec, ForgeAudioGraftSpec, ForgeDeploySpec)) else validate_forge_spec(kind, spec)
+    typed = spec if isinstance(spec, _FORGE_SPEC_TYPES) else validate_forge_spec(kind, spec)
     spec_dict = typed.to_dict()
 
     budget = compute_placement_budget(
