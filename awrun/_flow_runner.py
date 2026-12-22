@@ -75,7 +75,37 @@ def main(argv=None) -> int:
     except Exception as exc:  # noqa: BLE001 - the workflow's failure is this run's result
         print(f"flow raised {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps({"run_id": args.run_id, "result": result}, default=str)[-3500:])
+    nb_meta = None
+    mirror_meta = None
+    if os.environ.get("AWRUN_EMIT_NOTEBOOK", "1").strip().lower() not in ("0", "false", "no"):
+        try:
+            from awflow.artifacts import (  # type: ignore
+                journal_to_notebook,
+                mirror_journal_to_genesis,
+            )
+
+            nb_meta = journal_to_notebook(
+                Path(args.journal),
+                title=args.entry or Path(args.script).name,
+                status="completed",
+            )
+            if os.environ.get("AITHER_AWFLOW_MIRROR", "1") not in ("0", "false"):
+                mirror_meta = mirror_journal_to_genesis(
+                    Path(args.journal),
+                    title=args.entry or Path(args.script).name,
+                )
+        except Exception:
+            nb_meta = None
+    out_json = json.dumps(
+        {
+            "run_id": args.run_id,
+            "result": result,
+            "notebook": nb_meta,
+            "mirror": mirror_meta,
+        },
+        default=str,
+    )
+    print(out_json[-3500:])
     return 0
 
 

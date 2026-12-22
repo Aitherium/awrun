@@ -107,7 +107,7 @@ OPEN_STATUSES = frozenset({STATUS_QUEUED, STATUS_CLAIMED, STATUS_RUNNING,
 #: so the submit attaches a `gpu` request ONLY for an arm of kind "local", and the
 #: dispatcher's lease door serializes those. Owner: `AitherOS/dev/tools/awrun_eval_worker.py`.
 KINDS = ("agent", "ci", "comet-deploy", "render", "artpack", "solve", "tunnel", "flow",
-         "lab-run", "node-op", "blender-frame", "screen", "eval")
+         "lab-run", "node-op", "blender-frame", "screen", "eval", "aitherzero", "skill")
 
 #: Kinds that touch a GPU. For these a `gpu` request is REQUIRED at submit --
 #: an item that does not say what it needs cannot be admitted by a GPU lease

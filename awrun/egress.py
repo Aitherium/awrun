@@ -79,6 +79,29 @@ def parse_target(target: str, default_port: int) -> Optional[tuple[str, int]]:
     return host.rstrip("."), int(port)
 
 
+def load_awwall_allowlist(policy_file: Optional[str] = None) -> list[str]:
+    """Load fail-closed host allowlist entries from `awwall` when installed.
+
+    Returns ``host`` or ``host:port`` entries compatible with :func:`allowed`.
+    Returns an empty list (fail-closed!) if `awwall` is absent or the policy
+    has no allow rules.
+    """
+    try:
+        from awwall.cli import load_policy  # type: ignore
+        policy = load_policy(policy_file)
+        rules = getattr(policy, "rules", None) or []
+        entries: list[str] = []
+        for rule in rules:
+            host = str(getattr(rule, "host", "") or "").strip().lower()
+            port = getattr(rule, "port", None)
+            if not host:
+                continue
+            entries.append(f"{host}:{int(port)}" if port else host)
+        return entries
+    except Exception:
+        return []
+
+
 def allowed(host: str, port: int, allow: Iterable[str]) -> bool:
     host = (host or "").strip().lower().rstrip(".")
     if not host:

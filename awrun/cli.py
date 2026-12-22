@@ -814,6 +814,26 @@ def _build_spec(args: argparse.Namespace) -> dict:
             spec["function"] = getattr(args, "function", None) or "main"
         if getattr(args, "budget_tokens", None):
             spec["budget_tokens"] = int(args.budget_tokens)
+    elif kind == "aitherzero":
+        raw_spec = _json_or_none(getattr(args, "spec_json", None))
+        if isinstance(raw_spec, dict):
+            spec.update(raw_spec)
+        if getattr(args, "script", None) and not spec.get("playbook"):
+            spec["playbook"] = args.script
+        if not (spec.get("playbook") or spec.get("script")):
+            raise RunError(
+                "--kind aitherzero requires --spec-json '{\"playbook\": ...}' or --script"
+            )
+    elif kind == "skill":
+        raw_spec = _json_or_none(getattr(args, "spec_json", None))
+        if isinstance(raw_spec, dict):
+            spec.update(raw_spec)
+        if getattr(args, "task", None) and not spec.get("prompt"):
+            spec["prompt"] = args.task
+        if getattr(args, "agent", None) and not spec.get("agent"):
+            spec["agent"] = args.agent
+        if not (spec.get("skill") or spec.get("name")):
+            raise RunError("--kind skill requires --spec-json '{\"skill\": ...}'")
     else:
         if not getattr(args, "task", None):
             raise RunError("--task is required for --kind agent")
@@ -1731,7 +1751,11 @@ def build_parser() -> argparse.ArgumentParser:
         "deploy", parents=[json_flag],
         help="deploy an agent pack (managed twin or local compile) and record it")
     deploy.add_argument("agent", help="pack or agent name")
-    deploy.add_argument("--target", choices=("managed", "local"), default="managed")
+    deploy.add_argument(
+        "--target",
+        choices=("managed", "local", "genesis-twin", "mesh-node"),
+        default="managed",
+    )
     deploy.add_argument("--company", default=None, help="pack company (host default)")
     deploy.add_argument("--dry-run", action="store_true",
                         help="print what would be created; call nothing")
@@ -1744,6 +1768,23 @@ def build_parser() -> argparse.ArgumentParser:
                           help="tear down a deployment via the deployer's own teardown")
     rm_p.add_argument("id", help="deployment id (d-xxxxxxxx)")
     rm_p.add_argument("--yes", action="store_true", help="required: actually remove it")
+
+    worker_p = sub.add_parser(
+        "worker", parents=[json_flag],
+        help="drain the awrun queue continuously (or one item with --once)")
+    worker_p.add_argument(
+        "--worker-id", default=os.environ.get("AWRUN_WORKER_ID") or "local-worker"
+    )
+    worker_p.add_argument("--poll-interval", type=float, default=5.0)
+    worker_p.add_argument("--once", action="store_true", help="claim & run at most one item")
+
+    replay_p = sub.add_parser(
+        "replay", parents=[json_flag],
+        help="replay a sealed .anb Agent Notebook via Genesis or local awrun")
+    replay_p.add_argument("notebook_id", help="notebook id (nb_r-...) or .anb.json path")
+    replay_p.add_argument("--local-only", action="store_true",
+                          help="re-queue locally without calling Genesis /replay")
+    replay_p.add_argument("--genesis-url", default="", help="override Genesis base URL")
 
     groups = sub.add_parser(
         "groups", parents=[json_flag],
@@ -2205,6 +2246,41 @@ def cmd_swarm(args: argparse.Namespace, store: "RunStore") -> int:
     return 0 if not report.get("missing") else 1
 
 
+def cmd_worker(args: argparse.Namespace, store: RunStore) -> int:
+    from awrun.dispatcher import dispatch_once, run_forever
+    if args.once:
+        item = dispatch_once(store, worker_id=args.worker_id)
+        if args.json:
+            _print_json({"ok": True, "dispatched": bool(item),
+                         "id": item.id if item else None,
+                         "status": item.status if item else "idle"})
+        elif item:
+            print(f"{item.id}  {item.kind}  {item.status}")
+        else:
+            print("idle (no claimable runs)")
+        return 0
+    run_forever(store, worker_id=args.worker_id, poll_interval=max(0.5, float(args.poll_interval)))
+    return 0
+
+
+def cmd_replay(args: argparse.Namespace, store: RunStore) -> int:
+    from awrun.notebook_artifact import replay_notebook
+    res = replay_notebook(
+        args.notebook_id,
+        genesis_url=args.genesis_url,
+        store=store,
+        local_only=bool(args.local_only),
+    )
+    if args.json:
+        _print_json(res)
+    elif res.get("ok"):
+        target = res.get("run_id") or res.get("genesis_notebook_id")
+        print(f"replayed {res.get('notebook_id')} via {res.get('mode')} -> {target}")
+    else:
+        print(f"ERROR: {res.get('error')}", file=sys.stderr)
+    return 0 if res.get("ok") else 1
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     # GENERATED doctor intercept (gen_aw_doctor.py) -- do not edit
     _dv = locals().get("argv")
@@ -2261,6 +2337,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "deploy": cmd_deploy,
         "ps": cmd_ps,
         "rm": cmd_rm,
+        "worker": cmd_worker,
+        "replay": cmd_replay,
     }
     return handlers[args.command](args, store)
 

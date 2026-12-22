@@ -83,7 +83,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from awrun import confine, host_admission, trail
 from awrun.store import GPU_KINDS, KINDS, RunItem, RunStore, get_store
@@ -847,6 +847,51 @@ class _Heartbeat:
 # dispatch
 # ─────────────────────────────────────────────────────────────────────────
 
+def _real_run_aitherzero(item: RunItem, **_kw: Any) -> tuple[int, str]:
+    from awrun.aitherzero_runner import run_aitherzero_item
+    return run_aitherzero_item(item)
+
+
+def _real_run_skill(item: RunItem, **_kw: Any) -> tuple[int, str]:
+    spec = item.spec if isinstance(item.spec, dict) else {}
+    skill = str(spec.get("skill") or spec.get("name") or "").strip()
+    if not skill or "/" in skill or "\\" in skill or ".." in skill:
+        return 2, f"invalid skill name: {skill!r}"
+    roots = [
+        Path.home() / ".gemini" / "config" / "plugins" / "aitheros" / "skills" / skill / "SKILL.md",
+        Path.home() / ".gemini" / "config" / "skills" / skill / "SKILL.md",
+        Path.home() / ".aither" / "skills" / skill / "SKILL.md",
+    ]
+    found = next((p for p in roots if p.is_file()), None)
+    if found is None:
+        return 2, f"skill not found locally: {skill}"
+    prompt = str(spec.get("prompt") or spec.get("task") or "").strip()
+    if spec.get("dry_run", False) or not prompt:
+        return 0, json.dumps({
+            "dry_run": True,
+            "skill": skill,
+            "skill_path": str(found),
+            "prompt": prompt,
+        })
+    adk_bin = os.environ.get("AWRUN_ADK_BIN") or "adk"
+    agent = str(spec.get("agent") or "aither")
+    task = f"Follow skill {found}: {prompt}"
+    try:
+        proc = subprocess.run(
+            [adk_bin, "chat", agent, task],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=int(spec.get("timeout_s") or 300),
+            check=False,
+        )
+        out = (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip()[-3000:]
+        return proc.returncode, out or f"skill {skill} exited {proc.returncode}"
+    except Exception as exc:
+        return 1, f"skill execution error: {type(exc).__name__}: {exc}"
+
+
 _RUN_FNS: dict[str, RunFn] = {
     "agent": _real_run_agent,
     "ci": _real_run_ci,
@@ -861,6 +906,8 @@ _RUN_FNS: dict[str, RunFn] = {
     "blender-frame": _real_run_blender_frame,
     "screen": _real_run_screen,
     "eval": _real_run_eval,
+    "aitherzero": _real_run_aitherzero,
+    "skill": _real_run_skill,
 }
 
 
@@ -1081,6 +1128,16 @@ def dispatch_once(store: RunStore, *, worker_id: str,
     if finished is not None:
         trail.note(status if gap is None else "refused-unconfined", finished.id,
                    kind=finished.kind, worker=worker_id, lineage=finished.lineage, code=code)
+        if os.environ.get("AWRUN_EMIT_NOTEBOOK", "1").strip().lower() not in ("0", "false", "no"):
+            try:
+                from awrun.notebook_artifact import emit_run_notebook
+                emit_run_notebook(finished, status=status, result=result, worker_id=worker_id)
+            except Exception as exc:  # noqa: BLE001 - artifact emission must never fail a finished run
+                logger.warning(
+                    "awrun: notebook artifact emission failed for %s: %s",
+                    finished.id,
+                    exc,
+                )
         _broadcast(finished, status, client=relay_client)
     return finished
 

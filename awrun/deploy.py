@@ -40,7 +40,7 @@ from typing import Any, Optional
 from . import plugins
 from .store import RunError, runs_dir
 
-TARGETS = ("managed", "local")
+TARGETS = ("managed", "local", "genesis-twin", "mesh-node")
 
 STATUS_DEPLOYED = "deployed"
 STATUS_FAILED = "failed"
@@ -148,6 +148,10 @@ def plan(agent: str, target: str, *, company: Optional[str] = None,
                    "deploy creates it, or updates the one it already deployed for "
                    "this pack)",
         "local": "nothing remote: the pack is resolved and compiled on this host",
+        "genesis-twin": "a sovereign Genesis Workspace managed agent digital twin "
+                        "bound to the active workspace with live health probing and teardown",
+        "mesh-node": "a sovereign local/AitherMesh awnode agent twin registered "
+                     "against a live awnode endpoint with live health probing and teardown",
     }[target]
     return {
         "agent": agent,
