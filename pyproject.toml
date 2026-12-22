@@ -8,7 +8,7 @@ version = "0.2.11"
 description = "A priority-aware queue and dispatcher for agentic runs and ad-hoc CI builds — real dynamic priority for the class of work we control, instead of GitHub Actions' opaque FIFO."
 readme = "README.md"
 requires-python = ">=3.10"
-license = "Apache-2.0"
+license = "LicenseRef-MITNC-1.0"
 license-files = ["LICENSE"]
 # awbac is a HARD import in authz.py (the comet-deploy money gate builds a
 # Policy on every check); it is ours and on PyPI (0.1.0, Aitherium/awbac), so
